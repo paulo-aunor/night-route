@@ -34,15 +34,22 @@ export function makeCost(p: Problem, pen?: Float32Array): (o: ArrayLike<number>)
       const ix = o[i - 1] * n + o[i];
       const extra = pen ? pen[ix] : 0;
       let n0 = -Infinity, n1 = -Infinity;
+      // A direction with no road onward either way is a dead end for that direction, not a plan that costs
+      // infinity: the car simply can't be facing that way here, and the other direction carries the plan. Without
+      // the guard the near-tie rule reads two missing roads as a tie and scores the whole order impossible.
       if (w0 !== -Infinity) {
         const a = c00[ix], b = c01[ix], mn = a < b ? a : b;
-        if (a <= mn + NEAR_TIE_M && w0 + a > n0) n0 = w0 + a;
-        if (b <= mn + NEAR_TIE_M && w0 + b > n1) n1 = w0 + b;
+        if (mn !== Infinity) {
+          if (a <= mn + NEAR_TIE_M && w0 + a > n0) n0 = w0 + a;
+          if (b <= mn + NEAR_TIE_M && w0 + b > n1) n1 = w0 + b;
+        }
       }
       if (w1 !== -Infinity) {
         const a = c10[ix], b = c11[ix], mn = a < b ? a : b;
-        if (a <= mn + NEAR_TIE_M && w1 + a > n0) n0 = w1 + a;
-        if (b <= mn + NEAR_TIE_M && w1 + b > n1) n1 = w1 + b;
+        if (mn !== Infinity) {
+          if (a <= mn + NEAR_TIE_M && w1 + a > n0) n0 = w1 + a;
+          if (b <= mn + NEAR_TIE_M && w1 + b > n1) n1 = w1 + b;
+        }
       }
       w0 = n0 + extra; w1 = n1 + extra;
     }

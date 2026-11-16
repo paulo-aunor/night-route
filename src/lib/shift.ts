@@ -6,7 +6,7 @@ import { LIBRARY } from "@/data/routes";
 import { SEED_ORDERS } from "@/data/seed-orders";
 import { isAtLibrary } from "./location";
 import { loadPaused } from "./paused";
-import { facingAfter, insertStops, legMeters, orderCost, orderStops, plannedMeters, type StartSpec } from "./headingData";
+import { facingAfter, insertStops, legMeters, orderCost, orderStops, plannedMeters, tidyNearby, type StartSpec } from "./headingData";
 import { analyzeArchive, buildArchive, saveArchive } from "./archive";
 import { summarize } from "./driving";
 import { appendRecord, buildRecord, routeBreakdown, type Leg } from "./history";
@@ -78,7 +78,10 @@ export function tightenForTonight(
   const start: StartSpec = { kind: "library" };
   const solved = orderStops({ stopIds: live, coordOf, matrixIdOf, start, fixedIds, candidates: [live], ms });
   const cost = (o: readonly string[]) => orderCost({ stopIds: o, order: o, coordOf, matrixIdOf, start });
-  return worthChanging(cost(live), cost(solved.orderedIds)) ? [...solved.orderedIds, ...tail] : [...order];
+  const best = worthChanging(cost(live), cost(solved.orderedIds)) ? solved.orderedIds : live;
+  // bring forward any house a few doors from an earlier one that the search was indifferent about
+  const tidy = tidyNearby({ stopIds: best, order: best, coordOf, matrixIdOf, start, fixedCount: fixedIds.length });
+  return [...tidy.orderedIds, ...tail];
 }
 
 // Plans the order away from the roads marked blocked. Never throws: with no signal the pairs learnt on an earlier
@@ -249,6 +252,7 @@ export function planReroute(
     ? ([0, 1] as const).map((f) => ({ kind: "gps", coord: here, at: { houseId: at.houseId, facing: f } }))
     : [start];
   const costOf = (s: StartSpec, order: readonly string[]) => orderCost({ stopIds: order, order, coordOf, matrixIdOf, start: s });
+  // No tidy-up pass here: mid-shift the order has to stay put, or houses already passed get shuffled about.
   const chosen = startsToCheck.every((s) => worthChanging(costOf(s, remaining), costOf(s, solved.orderedIds)))
     ? solved.orderedIds
     : remaining;

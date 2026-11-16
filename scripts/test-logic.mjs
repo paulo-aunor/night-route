@@ -1547,6 +1547,84 @@ await test("a blocked pair is pushed away in the ordering, and left out of a dis
   assert.strictEqual(Math.round(HD.plannedMeters({ stopIds: order, order, coordOf, matrixIdOf, start: { kind: "library" } })), Math.round(plain));
 });
 
+// ---- a facing with no road onward ----
+
+await test("a facing with no road onward is a dead end for that facing, not an impossible order", () => {
+  const n = 3, INF = Infinity;
+  const c = [0, 1, 2, 3].map(() => new Float32Array(n * n).fill(100));
+  const ix = 0 * n + 1;
+  c[2][ix] = INF; c[3][ix] = INF;          // leaving house 0 facing 1 there is no road to house 1 either way
+  const start = [new Float32Array(n).fill(10), new Float32Array(n).fill(10)];
+  const p = { n, c, start };
+  const cost = HS.makeCost(p)([0, 1, 2]);
+  assert.ok(isFinite(cost), `the order is drivable the other way round, so it has a cost: got ${cost}`);
+  // when there is no road onward from either facing, the order really is impossible
+  const dead = [0, 1, 2, 3].map(() => new Float32Array(n * n).fill(100));
+  dead[0][ix] = INF; dead[1][ix] = INF; dead[2][ix] = INF; dead[3][ix] = INF;
+  assert.strictEqual(HS.makeCost({ n, c: dead, start })([0, 1, 2]), Infinity);
+});
+await test("the baked orders and the weekday orders all have a real cost", () => {
+  for (const [key, order] of Object.entries(SEED_ORDERS)) {
+    const cost = HD.orderCost({ stopIds: order, order, coordOf, matrixIdOf, start: { kind: "library" } });
+    assert.ok(isFinite(cost) && cost > 0, `${key} scores ${cost}`);
+  }
+  for (const key of ["C3", "B21", "C13"]) {
+    const seed = SEED_ORDERS[key], weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
+    const o = Shift.tightenForTonight(weekday, seed, [], [key]);
+    assert.ok(isFinite(HD.orderCost({ stopIds: o, order: o, coordOf, matrixIdOf, start: { kind: "library" } })), key);
+  }
+});
+
+// ---- bringing a house forward when it costs nothing ----
+
+await test("tidyNearby: a house a few doors from an earlier one is brought forward when it is free, and left when it costs", () => {
+  const seed = SEED_ORDERS.C13, weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
+  const start = { kind: "library" };
+  const solved = HD.orderStops({ stopIds: weekday, coordOf, matrixIdOf, start, candidates: [weekday], ms: 1500 }).orderedIds;
+  const cost = (o) => HD.orderCost({ stopIds: o, order: o, coordOf, matrixIdOf, start });
+  const r = HD.tidyNearby({ stopIds: solved, order: solved, coordOf, matrixIdOf, start });
+  assert.deepStrictEqual([...r.orderedIds].sort(), [...solved].sort(), "every house still there, exactly once");
+  assert.ok(cost(r.orderedIds) <= cost(solved) + HD.TIDY_TOLERANCE_M * (r.moved || 1), `${Math.round(cost(solved))} -> ${Math.round(cost(r.orderedIds))} for ${r.moved} moved`);
+  // nothing worth moving in a short order that never wanders away
+  const tight = solved.slice(0, 5);
+  assert.deepStrictEqual(HD.tidyNearby({ stopIds: tight, order: tight, coordOf, matrixIdOf, start }), { orderedIds: tight, moved: 0 });
+});
+await test("tidyNearby: the houses pinned to the front stay there", () => {
+  const seed = SEED_ORDERS.C13, weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
+  const anchors = anchorIdsFor(["C13"], SUBSCRIBERS).filter((id) => weekday.includes(id));
+  const start = { kind: "library" };
+  const solved = HD.orderStops({ stopIds: weekday, coordOf, matrixIdOf, start, fixedIds: anchors, candidates: [weekday], ms: 1500 }).orderedIds;
+  assert.deepStrictEqual(solved.slice(0, anchors.length), anchors);
+  const r = HD.tidyNearby({ stopIds: solved, order: solved, coordOf, matrixIdOf, start, fixedCount: anchors.length });
+  assert.deepStrictEqual(r.orderedIds.slice(0, anchors.length), anchors, "still first, in order");
+  assert.deepStrictEqual([...r.orderedIds].sort(), [...solved].sort());
+});
+
+await test("tidyNearby: flats at one address are never left split across the order", () => {
+  const start = { kind: "library" };
+  const samePlace = (a, b) => Math.abs(by.get(a).lat - by.get(b).lat) < 1e-6 && Math.abs(by.get(a).lng - by.get(b).lng) < 1e-6;
+  const splitOff = (o) => o.filter((id, i) => o.some((other, k) => {
+    if (k === i || !samePlace(id, other) || Math.abs(k - i) <= 1) return false;
+    return o.slice(Math.min(i, k) + 1, Math.max(i, k)).some((m) => !samePlace(m, id));   // something else in between
+  })).length;
+  for (const key of ["A7", "A11"]) {
+    const seed = SEED_ORDERS[key], weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
+    const solved = HD.orderStops({ stopIds: weekday, coordOf, matrixIdOf, start, candidates: [weekday], ms: 1500 }).orderedIds;
+    const r = HD.tidyNearby({ stopIds: solved, order: solved, coordOf, matrixIdOf, start });
+    assert.deepStrictEqual([...r.orderedIds].sort(), [...solved].sort(), `${key}: every house once`);
+    assert.strictEqual(splitOff(r.orderedIds), 0, `${key}: ${splitOff(r.orderedIds)} houses left away from others at the same address`);
+    const cost = (o) => HD.orderCost({ stopIds: o, order: o, coordOf, matrixIdOf, start });
+    assert.ok(cost(r.orderedIds) <= cost(solved) + HD.TIDY_TOLERANCE_M * Math.max(r.moved, 1), `${key} got longer`);
+  }
+});
+await test("tidyNearby: a long route is tidied quickly", () => {
+  const o = SEED_ORDERS["A11+A7+B21+C13+C3"];
+  const t0 = Date.now();
+  const r = HD.tidyNearby({ stopIds: o, order: o, coordOf, matrixIdOf, start: { kind: "library" } });
+  assert.ok(Date.now() - t0 < 4000, `took ${Date.now() - t0} ms for ${o.length} houses`);
+  assert.deepStrictEqual([...r.orderedIds].sort(), [...o].sort());
+});
+
 cleanup();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

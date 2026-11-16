@@ -283,3 +283,65 @@ export function legMeters(input: HeadingInput & { order: readonly string[] }): n
 export function plannedMeters(input: HeadingInput & { order: readonly string[] }): number {
   return legMeters(input).reduce((t, m) => t + m, 0);
 }
+
+// Houses a few doors apart can still be left for a later pass when the search is indifferent: moving one up costs
+// the same, so nothing pushes it either way, and the driver is sent back to a street for one house. Measured on
+// the five routes, five such houses could be brought forward for a metre or less each.
+//
+// This tidies those up after the order is settled. A house is only moved when it is close to an earlier one, the
+// route wanders well away between them, and moving it changes the modelled distance by almost nothing. It is a
+// tidy-up, not a search: anything that actually costs distance is left alone.
+export const TIDY_NEAR_M = 60;        // close enough to be worth doing together
+export const TIDY_AWAY_M = 200;       // the route goes at least this far away in between
+export const TIDY_TOLERANCE_M = 25;   // what moving it may cost before it isn't worth it
+// Flats in one building are at one address, so the road data puts no distance between them at all. Nothing then
+// pushes the search to keep them together and one can be left behind, sending the driver back into the building
+// after they have moved on. However near the route goes in between, these always belong together.
+export const TIDY_SAME_M = 10;
+
+export function tidyNearby(
+  input: HeadingInput & { order: readonly string[]; fixedCount?: number },
+): { orderedIds: string[]; moved: number } {
+  const ids = [...input.order];
+  const fixed = input.fixedCount ?? 0;
+  if (ids.length < 4) return { orderedIds: ids, moved: 0 };
+  const { problem, index } = buildProblem({ ...input, stopIds: ids });
+  const cost = makeCost(problem);
+  const at = (id: string) => index.get(id) as number;
+  const coords = new Map(ids.map((id) => {
+    const c = input.coordOf(id);
+    if (!c) throw new Error(`No coordinates for ${id}.`);
+    return [id, c];
+  }));
+  const near = (a: string, b: string) => haversineM(coords.get(a) as Coord, coords.get(b) as Coord);
+
+  let moved = 0;
+  // one move a pass, and a bound so a long route can not sit here: the moves worth making are a handful.
+  for (let pass = 0; pass < Math.min(ids.length, 30); pass++) {
+    let changed = false;
+    for (let i = Math.max(fixed - 1, 0); i < ids.length && !changed; i++) {
+      for (let j = i + 3; j < ids.length; j++) {
+        if (j < fixed) continue;
+        const apart = near(ids[i], ids[j]);
+        if (apart > TIDY_NEAR_M) continue;
+        // how far the route gets from the first house before it comes back for the second
+        let away = 0;
+        for (let k = i + 1; k < j; k++) away = Math.max(away, near(ids[i], ids[k]));
+        // Nothing to gain while everything in between is at the same place anyway, and a house a little way off
+        // is only worth bringing forward when the route really does leave and come back for it.
+        if (away <= TIDY_SAME_M) continue;
+        if (apart > TIDY_SAME_M && away < TIDY_AWAY_M) continue;
+        const before = cost(ids.map(at));
+        const next = ids.filter((_, k) => k !== j);
+        next.splice(i + 1, 0, ids[j]);
+        if (cost(next.map(at)) - before > TIDY_TOLERANCE_M) continue;
+        ids.splice(0, ids.length, ...next);
+        moved++;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  return { orderedIds: ids, moved };
+}
