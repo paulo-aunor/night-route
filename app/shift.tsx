@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AddHouseForm from "@/components/AddHouseForm";
 import { clearAlertError, lastAlertError, syncNextHouse } from "@/lib/alerts";
 import { lastBlockedError } from "@/lib/shift";
+import { useCompact } from "@/lib/uiPrefs";
 import { useKeepAwake } from "expo-keep-awake";
 import { useRouter } from "expo-router";
 import DraggableFlatList, { RenderItemParams, ScaleDecorator } from "react-native-draggable-flatlist";
@@ -58,6 +59,7 @@ export default function Shift() {
   // or a failure in the background button handler, is shown below the header, not hidden.
   const [alertError, setAlertError] = useState<string | null>(null);
   const [blockedError, setBlockedError] = useState<string | null>(null);
+  const { compact, toggle: toggleCompact } = useCompact();
   useEffect(() => { lastBlockedError().then(setBlockedError).catch(() => setBlockedError(null)); }, []);
   const askedForAlerts = useRef(false);
   const syncAlerts = useCallback((ask: boolean) => {
@@ -283,7 +285,14 @@ export default function Shift() {
     <View style={styles.container}>
       <View style={styles.header}>
         <View style={styles.headerTop}>
-          <Text style={styles.headerRoutes}>{state.routeIds.join(" · ")}  ·  {DAY_NAMES[nightOfPaperDay(paperDay)]} night · {DAY_NAMES[paperDay]} paper</Text>
+          {/* the whole line is the toggle, so it can be hit without looking */}
+          <Pressable style={styles.headerTitleBtn} onPress={toggleCompact} hitSlop={8}>
+            <Text style={styles.headerRoutes} numberOfLines={1}>
+              {state.routeIds.join(" · ")}
+              {compact ? `  ·  ${delivered.length}/${stops.length}` : `  ·  ${DAY_NAMES[nightOfPaperDay(paperDay)]} night · ${DAY_NAMES[paperDay]} paper`}
+            </Text>
+            <Text style={styles.headerChevron}>{compact ? "▾" : "▴"}</Text>
+          </Pressable>
           <Pressable style={styles.doneBtn} onPress={onShiftDone}>
             <Text style={styles.doneBtnText}>Shift done</Text>
           </Pressable>
@@ -291,12 +300,14 @@ export default function Shift() {
         <View style={styles.progressBar}>
           <View style={[styles.progressFill, { width: `${(delivered.length / Math.max(stops.length, 1)) * 100}%` }]} />
         </View>
+        {!compact && (
         <View style={styles.headerRow}>
           <Text style={styles.headerStat}>{delivered.length} / {stops.length}</Text>
           <Text style={styles.headerStat}>{formatMoney(delivered.length * rateCents)} of {formatMoney(stops.length * rateCents)}</Text>
           <Text style={styles.headerStat}>{formatElapsed(elapsed)}</Text>
         </View>
-        {(gps.drivenM !== null || distances.value) && (
+        )}
+        {!compact && (gps.drivenM !== null || distances.value) && (
           <Text style={styles.headerSub}>
             {gps.drivenM !== null
               ? `Actually moved (GPS): ${kmText(gps.drivenM)}${distances.value ? ` · planned for all houses: ${kmText(distances.value.plannedM)}` : ""}`
@@ -314,7 +325,7 @@ export default function Shift() {
           </Pressable>
         )}
         {gps.on ? (
-          <Text style={styles.headerSub}>GPS recording is on{gps.drivenM === null ? ", waiting for a fix" : ""}{gps.error ? ` · ${gps.error}` : ""}</Text>
+          !compact && <Text style={styles.headerSub}>GPS recording is on{gps.drivenM === null ? ", waiting for a fix" : ""}{gps.error ? ` · ${gps.error}` : ""}</Text>
         ) : (
           <Pressable onPress={turnOnGps} hitSlop={8}>
             <Text style={styles.headerWarn}>GPS recording is off{gps.error ? `: ${gps.error}` : ""}. Tap to turn it on.</Text>
@@ -323,18 +334,18 @@ export default function Shift() {
       </View>
 
       {nextStop && !allDone && (
-        <View style={styles.next}>
+        <View style={[styles.next, compact && styles.nextCompact]}>
           <Pressable onPress={() => openInGoogleMaps(nextStop)}>
-            <Text style={styles.nextLabel}>NEXT</Text>
-            <Text style={styles.nextAddress}>{nextStop.address}</Text>
-            <Text style={styles.nextName}>{nextStop.name}</Text>
+            {!compact && <Text style={styles.nextLabel}>NEXT</Text>}
+            <Text style={[styles.nextAddress, compact && styles.nextAddressCompact]} numberOfLines={1}>{nextStop.address}</Text>
+            {!compact && <Text style={styles.nextName}>{nextStop.name}</Text>}
             {state.blockedStops?.includes(nextStop.id) ? <Text style={styles.nextBlocked}>⚠ the way here goes down a road you marked blocked</Text> : null}
             {(DEPOT_NOTES[nextStop.id] ?? nextStop.note) ? <Text style={styles.nextDepotNote}>📮 {DEPOT_NOTES[nextStop.id] ?? nextStop.note}</Text> : null}
             {notes[noteKey(nextStop)] ? <Text style={styles.nextNote}>✎ {notes[noteKey(nextStop)]}</Text> : null}
-            <Text style={styles.nextNav}>Tap to navigate ›</Text>
+            {!compact && <Text style={styles.nextNav}>Tap to navigate ›</Text>}
           </Pressable>
           {/* big enough to hit without looking: the usual way to tick off the house you are at */}
-          <Pressable style={styles.nextDone} onPress={() => markDelivered(nextStop.id)}>
+          <Pressable style={[styles.nextDone, compact && styles.nextDoneCompact]} onPress={() => markDelivered(nextStop.id)}>
             <Text style={styles.nextDoneText}>✓ Delivered</Text>
           </Pressable>
           {lastDelivered && (
@@ -373,13 +384,22 @@ export default function Shift() {
         >
           <Text style={styles.rerouteText}>{rerouting ? "Finding you…" : "Re-route from here"}</Text>
         </Pressable>
-        <Pressable style={styles.footerBtn} onPress={() => setAdding(true)}>
-          <Text style={styles.footerLink}>Add a house (new start)</Text>
-        </Pressable>
-        <Text style={styles.footerHint}>Tap ✎ to add note · long-press ≡ to reorder</Text>
-        <Pressable style={styles.footerBtn} onPress={onReset}>
-          <Text style={styles.footerText}>Reset today's shift</Text>
-        </Pressable>
+        {!compact && (
+          <>
+            <View style={styles.footerLinks}>
+              <Pressable style={styles.footerBtn} onPress={() => router.push("/map" as never)}>
+                <Text style={styles.footerLink}>Route map</Text>
+              </Pressable>
+              <Pressable style={styles.footerBtn} onPress={() => setAdding(true)}>
+                <Text style={styles.footerLink}>Add a house (new start)</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.footerHint}>Tap ✎ to add note · long-press ≡ to reorder</Text>
+            <Pressable style={styles.footerBtn} onPress={onReset}>
+              <Text style={styles.footerText}>Reset today's shift</Text>
+            </Pressable>
+          </>
+        )}
       </View>
 
       <Modal visible={adding} animationType="slide" onRequestClose={() => setAdding(false)}>
@@ -473,6 +493,9 @@ const styles = StyleSheet.create({
   nextNav: { color: "#4ade80", fontSize: 14, marginTop: 12, fontWeight: "600" },
   nextBlocked: { color: "#fca5a5", fontSize: 14, marginTop: 6 },
   nextDone: { marginTop: 14, paddingVertical: 18, borderRadius: 12, backgroundColor: "#4ade80", alignItems: "center" },
+  nextCompact: { paddingVertical: 10 },
+  nextAddressCompact: { fontSize: 18, marginTop: 0 },
+  nextDoneCompact: { marginTop: 8, paddingVertical: 12 },
   nextDoneText: { color: "#0a0a0a", fontSize: 20, fontWeight: "800", letterSpacing: 0.5 },
   nextUndo: { paddingTop: 10, alignItems: "center" },
   nextUndoText: { color: "#888", fontSize: 13 },
@@ -522,7 +545,10 @@ const styles = StyleSheet.create({
   footerBtn: { padding: 8, alignItems: "center" },
   footerText: { color: "#666", fontSize: 12 },
   footerLink: { color: "#60a5fa", fontSize: 13 },
+  footerLinks: { flexDirection: "row", justifyContent: "center", gap: 24 },
   rowBlocked: { color: "#fca5a5", fontSize: 12, marginTop: 4 },
+  headerTitleBtn: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 },
+  headerChevron: { color: "#888", fontSize: 14 },
   addWrap: { flex: 1, backgroundColor: "#0a0a0a" },
   addContent: { padding: 16, paddingTop: 48, gap: 8, paddingBottom: 40 },
   addBack: { color: "#60a5fa", fontSize: 15 },

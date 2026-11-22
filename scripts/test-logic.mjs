@@ -1625,6 +1625,81 @@ await test("tidyNearby: a long route is tidied quickly", () => {
   assert.deepStrictEqual([...r.orderedIds].sort(), [...o].sort());
 });
 
+await test("the compact shift screen is remembered between shifts, and a damaged setting just means off", async () => {
+  const UI = lib("uiPrefs");
+  delete store["@rr/ui/compactShift"];
+  assert.strictEqual(await UI.loadCompact(), false, "off until asked for");
+  await UI.saveCompact(true);
+  assert.strictEqual(await UI.loadCompact(), true);
+  await UI.saveCompact(false);
+  assert.strictEqual(await UI.loadCompact(), false);
+  store["@rr/ui/compactShift"] = "yes please";
+  assert.strictEqual(await UI.loadCompact(), false);
+  delete store["@rr/ui/compactShift"];
+});
+
+// ---- drawing the route ----
+
+const RM = lib("routeMap");
+
+await test("project: every point lands inside the picture, the shape isn't stretched, and one point doesn't divide by zero", () => {
+  const pts = SEED_ORDERS.C3.slice(0, 20).map((id) => ({ lat: by.get(id).lat, lng: by.get(id).lng }));
+  const { at } = RM.project(pts, 1000, 1000);
+  for (const p of pts) {
+    const q = at(p);
+    assert.ok(q.x >= 0 && q.x <= 1000 && q.y >= 0 && q.y <= 1000, `${q.x},${q.y} is off the picture`);
+  }
+  // north is up and east is right
+  const north = pts.reduce((a, b) => (a.lat > b.lat ? a : b)), south = pts.reduce((a, b) => (a.lat < b.lat ? a : b));
+  assert.ok(at(north).y < at(south).y, "the northern house should be higher up");
+  const east = pts.reduce((a, b) => (a.lng > b.lng ? a : b)), west = pts.reduce((a, b) => (a.lng < b.lng ? a : b));
+  assert.ok(at(east).x > at(west).x, "the eastern house should be further right");
+  // a metre north and a metre east come out about the same length on the page
+  const o = pts[0], kLng = 1 / (111320 * Math.cos((o.lat * Math.PI) / 180)), kLat = 1 / 111320;
+  const dx = at({ lat: o.lat, lng: o.lng + kLng * 100 }).x - at(o).x;
+  const dy = at(o).y - at({ lat: o.lat + kLat * 100, lng: o.lng }).y;
+  assert.ok(Math.abs(dx - dy) < Math.max(dx, dy) * 0.02, `100 m east drew ${dx.toFixed(1)} px, 100 m north drew ${dy.toFixed(1)} px`);
+  assert.deepStrictEqual(RM.project([], 100, 100).at({ lat: 0, lng: 0 }), { x: 50, y: 50 }, "nothing to draw");
+  const one = RM.project([pts[0]], 100, 100);
+  assert.ok(Number.isFinite(one.at(pts[0]).x) && Number.isFinite(one.at(pts[0]).y), "a single stop");
+});
+
+await test("routeMapSvg: every stop is drawn and numbered, and the delivered, next and start ones look different", () => {
+  const ids = SEED_ORDERS.C3.slice(0, 6);
+  const stops = ids.map((id, i) => ({ id, address: by.get(id).address, lat: by.get(id).lat, lng: by.get(id).lng, done: i < 2 }));
+  const svg = RM.routeMapSvg({ stops, start: { lat: 43.4659, lng: -80.5247 }, nextId: ids[2] });
+  assert.ok(svg.startsWith("<svg") && svg.endsWith("</svg>"));
+  for (let i = 1; i <= stops.length; i++) assert.ok(svg.includes(`>${i}</text>`), `stop ${i} has no number`);
+  assert.strictEqual((svg.match(/class="stop"/g) ?? []).length, stops.length);
+  assert.strictEqual((svg.match(/#3f3f3f/g) ?? []).length, 2, "the two delivered stops are greyed");
+  assert.strictEqual((svg.match(/#facc15/g) ?? []).length, 1, "the next stop stands out");
+  assert.ok(svg.includes(">start</text>"), "the start is marked");
+  assert.ok(svg.includes("<polyline"), "the stops are joined up");
+  assert.deepStrictEqual(RM.routeMapSvg({ stops: [] }).includes("class=\"stop\""), false, "nothing to draw is not a crash");
+});
+
+await test("routeMapSvg: an address with characters that would break the markup is escaped", () => {
+  const svg = RM.routeMapSvg({ stops: [{ id: "x", address: `12 "A" & <B> St`, lat: 43.46, lng: -80.52, done: false }] });
+  assert.ok(svg.includes("&quot;A&quot; &amp; &lt;B&gt;"), svg.slice(0, 300));
+  assert.ok(!svg.includes('data-label="1. 12 "A"'), "a raw quote would end the attribute early");
+});
+
+await test("routeMapSvg: with the road line it follows the roads instead of cutting between houses", () => {
+  const ids = SEED_ORDERS.C3.slice(0, 4);
+  const stops = ids.map((id) => ({ id, address: by.get(id).address, lat: by.get(id).lat, lng: by.get(id).lng, done: false }));
+  const plain = RM.routeMapSvg({ stops });
+  const road = RM.routeMapSvg({ stops, roadPath: [...stops, { lat: 43.47, lng: -80.53 }, { lat: 43.471, lng: -80.531 }] });
+  const count = (s) => (s.match(/<polyline points="([^"]*)"/) ?? ["", ""])[1].split(" ").length;
+  assert.ok(count(road) > count(plain), `${count(plain)} points without the roads, ${count(road)} with`);
+});
+
+await test("routeMapHtml: one page with the drawing and the script in it", () => {
+  const stops = [{ id: "a", address: "1 TEST ST", lat: 43.46, lng: -80.52, done: false }];
+  const html = RM.routeMapHtml({ stops });
+  assert.ok(html.startsWith("<!doctype html>") && html.includes("<svg") && html.includes("</html>"));
+  assert.ok(html.includes("pointerdown") && html.includes("data-label"), "it can be panned and tapped");
+});
+
 cleanup();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

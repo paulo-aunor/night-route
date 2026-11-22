@@ -43,6 +43,7 @@ export default function RootLayout() {
           <Stack.Screen name="reminders" options={{ title: "Notifications" }} />
           <Stack.Screen name="review" options={{ title: "How it was driven" }} />
           <Stack.Screen name="blocked" options={{ title: "Blocked roads" }} />
+          <Stack.Screen name="map" options={{ title: "Route map" }} />
         </Stack>
       </SafeAreaProvider>
     </GestureHandlerRootView>

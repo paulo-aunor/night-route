@@ -26,11 +26,16 @@ Built by one developer for one phone. No backend, no login, no sync: everything 
 - **Add a house** (new start) at the bottom of the screen adds it to the stops you have left (see below).
 - **Re-route from here** re-plans the houses left from your current position. It keeps your order unless a different one saves at least 150 m and 3%, so it will not shuffle a good order. It shows the distance and about-minutes saved, at an assumed 24 km/h.
 - **Shift done** saves the shift to history. Houses ticked after the fact are counted at the end. If it was tapped by mistake, the home screen offers **Reopen the shift** for the next 12 hours (see below).
+- The line at the top folds the screen down: the figures, the GPS line, the navigate hint and the extra buttons go away, and the next-stop card shrinks to the address and the Delivered button, so the list of houses gets the room. Anything that needs doing stays put, so a warning, the next house, Delivered and Re-route are always there. The choice is remembered between shifts.
 - Screen stays awake while the shift is open.
 
 **An order per night.** The baked orders cover every house on a route, but the Fri/Sat-only houses get no paper from Monday to Thursday. Dropping them from the order leaves the shape that was planned around them, so at shift start the order is solved again for the houses actually being delivered, and the result kept only if it is clearly shorter (at least 150 m and 3%). The figures behind this were measured on the private build's real routes, not on this synthetic data, so they are not quoted here. Orders are also saved per night pattern now (`@rr/lastOrder/v15/`), so a Friday order is never reloaded for a Tuesday.
 
 **Why a street is sometimes driven twice.** A car can't turn round mid-block, so a paper route normally goes up one side of a street and back down the other, and a house a few doors from one already delivered may be left for the second pass. Measured on the real routes, delivering those together is not a saving: on C3 two houses 34 m apart cost 2.7 km more to deliver in one pass, on C13 two 17 m apart cost 2.6 km. Two ways of forcing it were tried and dropped, both measured on real roads: making each street one pass (street visits fell but every other measure was worse), and pricing a short walk between neighbouring houses so the car serves both sides from one stop (no change to distance, time or the number of houses left for a later pass). What is left is a tidy-up pass at shift start that brings a house forward only when the search was indifferent and it costs nothing. It also keeps flats at one address together: the road data puts no distance at all between them, so nothing stopped the search leaving one behind and sending the driver back into a building they had finished. It moves about a dozen houses over the five routes for no change in distance, and takes 50 ms on all 346.
+
+**Route map** (`app/map.tsx`, drawing in `src/lib/routeMap.ts`). The shape of a night: every stop in the order it is delivered, numbered and joined up, so a doubling back is visible rather than merely measured. Pinch and drag to move around, tap a stop to read its address. Green is still to do, grey delivered, yellow the one being driven to, blue the start. With a shift open it draws that shift; otherwise pick a route and it draws the order that route would be delivered in.
+
+It is plain SVG in a WebView, which the app already carries for reading PDFs: no map library, no key, nothing to pay for, and it works with no signal. There is no street map behind it, so the line cuts straight between houses until **Follow the roads** is tapped, which asks the routing server for the real road line.
 
 **Blocked roads** (`app/blocked.tsx`, `src/lib/blocked.ts`). A road closed for construction, gated, or one you are not allowed down: the map thinks it is open, so the app has to be told. Pick the road from the streets on your routes, or type any road name, and give it an end date or leave it until you remove it. At the next shift start the app asks the router which roads each leg drives down, makes the pairs that use a blocked one expensive, and orders again; any stop it still has to reach down that road is flagged on the list. The pairs it learns are kept, so a re-route with no signal still steers around them, and a list already planned for costs one look rather than a search.
 
@@ -132,7 +137,7 @@ node --test scripts/test-reorder-save.mjs
 node scripts/audit-street-names.mjs    # needs the network
 ```
 
-`test-logic.mjs` compiles `src/` into a temp folder and runs it against in-memory stand-ins for storage, location and the background task. It needs no network and takes about 30 seconds because the order search is timed. It covers the night and paper-day rules, pay, history and per-route reports, the optimizer, update-mode import, Re-route, GPS tracking, notifications (what is shown, the Delivered button handled as the background task would, the near alert, reminders), search, houses added by hand (registry, address lookup, placement at shift start and mid-shift), removing a shift, reopening one, the driving review (stops, speed, braking, drive-bys, order drift, the archive files), road distances (the routing calls against a stand-in server, the road-snapping run, the near alert by road), the per-night order, and blocked roads (street names, the list, and the planning against a stand-in router). The React screens and hooks are not covered by it.
+`test-logic.mjs` compiles `src/` into a temp folder and runs it against in-memory stand-ins for storage, location and the background task. It needs no network and takes about 30 seconds because the order search is timed. It covers the night and paper-day rules, pay, history and per-route reports, the optimizer, update-mode import, Re-route, GPS tracking, notifications (what is shown, the Delivered button handled as the background task would, the near alert, reminders), search, houses added by hand (registry, address lookup, placement at shift start and mid-shift), removing a shift, reopening one, the driving review (stops, speed, braking, drive-bys, order drift, the archive files), road distances (the routing calls against a stand-in server, the road-snapping run, the near alert by road), the per-night order, drawing a route (the projection keeps the shape and the scale, every stop is drawn and escaped), and blocked roads (street names, the list, and the planning against a stand-in router). The React screens and hooks are not covered by it.
 
 ## Layout
 
@@ -146,6 +151,7 @@ app/                    expo-router screens (file path = route)
   paused.tsx            houses marked Stopped
   reminders.tsx         notification settings: nightly reminder
   blocked.tsx           roads you can't use
+  map.tsx               the shape of a route
   review.tsx            how one shift was driven
   search.tsx            find any house; stop, resume or remove it
   add-house.tsx         add a new start
@@ -178,6 +184,8 @@ src/
     drivingText.ts      wording for the driving figures
     alerts.ts           notifications: next-house notification, near alert, button handling, reminders
     streets.ts          one form for a street name, so the lists and the router agree
+    routeMap.ts         drawing a route as SVG (pure)
+    uiPrefs.ts          screen settings the driver chose
     blocked.ts          the list of roads you can't use, and the pairs learnt for it
     blockedPlan.ts      steering an order away from them (pure)
     nextHouse.ts, reminders.ts, shiftEvents.ts   their rules (no phone modules, so they are tested in Node)

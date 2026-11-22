@@ -218,6 +218,10 @@ export default function Home() {
         <Text style={styles.addRouteText}>Add a house (new start)</Text>
       </Pressable>
 
+      <Pressable style={styles.addRouteBtn} onPress={() => router.push("/map" as never)}>
+        <Text style={styles.addRouteText}>Route map</Text>
+      </Pressable>
+
       <Pressable style={styles.addRouteBtn} onPress={() => router.push("/blocked" as never)}>
         <Text style={styles.addRouteText}>Blocked roads</Text>
       </Pressable>

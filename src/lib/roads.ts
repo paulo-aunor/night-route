@@ -135,6 +135,24 @@ export async function streetsOnLegs(points: readonly P[], deps: RoadDeps = realD
   return out;
 }
 
+// The line the roads actually make through a list of places, for drawing (src/lib/routeMap.ts). Chunks overlap by
+// one point so the pieces join up.
+export async function roadLine(points: readonly P[], deps: RoadDeps = realDeps): Promise<P[]> {
+  const out: P[] = [];
+  for (let i = 0; i < points.length - 1; i += 40) {
+    const part = points.slice(i, Math.min(i + 41, points.length));
+    if (i > 0) await deps.sleep(REQUEST_GAP_MS);
+    const body = (await deps.fetchJson(`${OSRM}/route/v1/driving/${part.map(lonLat).join(";")}?overview=full&geometries=geojson`)) as
+      { code?: string; routes?: { geometry: { coordinates: [number, number][] } }[] };
+    if (body.code !== "Ok" || !body.routes?.[0]) throw new Error(`The routing server couldn't draw the route (${body.code ?? "no answer"}).`);
+    for (const [lng, lat] of body.routes[0].geometry.coordinates) {
+      const last = out[out.length - 1];
+      if (!last || last.lat !== lat || last.lng !== lng) out.push({ lat, lng });
+    }
+  }
+  return out;
+}
+
 // ---- a house added by hand ----
 
 export type RoadsAround = {
