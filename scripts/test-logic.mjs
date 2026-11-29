@@ -575,7 +575,18 @@ await test("insertIntoShift: delivered houses stay put, the new house goes besid
   assert.deepStrictEqual(out.filter((id) => id !== newId), order);
   const twin = twinOf(c40);
   assert.ok(order.indexOf(twin) >= 20, "the nearest house is still to come");
-  assert.ok(out.indexOf(newId) >= 20 && Math.abs(out.indexOf(newId) - out.indexOf(twin)) === 1, `landed at ${out.indexOf(newId)}, its neighbour is at ${out.indexOf(twin)}`);
+  assert.ok(out.indexOf(newId) >= 20, `landed at ${out.indexOf(newId)}, among the delivered houses`);
+  // It used to have to land next to the one nearest house. That only held while the probe happened to sit on a
+  // street the order drives once: this probe sits on a street the order drives twice, so the slot beside each of
+  // the two passes costs exactly the same and insertCheapest may take either. Demanding one of them tests which
+  // way a tie broke, not the behaviour. What it owes us is that it lands beside something close by, and inserts
+  // no more expensively than the obvious slot next to its nearest neighbour.
+  const sides = [out[out.indexOf(newId) - 1], out[out.indexOf(newId) + 1]].filter(Boolean);
+  const away = Math.min(...sides.map((id) => lib("optimizer-v2").haversineM(c40, coordOf(id))));
+  assert.ok(away <= 100, `nearest house either side of it is ${Math.round(away)} m away`);
+  const insertCost = (o) => HD.plannedMeters({ stopIds: o, order: o, coordOf: co, matrixIdOf: mo, start: { kind: "library" } });
+  const besideTwin = (() => { const p = order.indexOf(twin) + 1; return [...order.slice(0, p), newId, ...order.slice(p)]; })();
+  assert.ok(insertCost(out) <= insertCost(besideTwin), `${Math.round(insertCost(out))} m, beside its twin would be ${Math.round(insertCost(besideTwin))} m`);
   const stopped = [order[45]];
   const out2 = Shift.insertIntoShift(order, delivered, stopped, newId, co, mo);
   assert.strictEqual(out2[out2.length - 1], order[45]);
@@ -1334,24 +1345,50 @@ await test("a saved order is kept per night pattern, so Friday's order is never 
   assert.deepStrictEqual(await Sto.loadLastOrder(["C3"], "", "Mon-Sat"), ["a", "b"]);
   assert.deepStrictEqual(await Sto.loadLastOrder(["C3"], "", "FriSat+Mon-Sat"), ["c", "d", "e"]);
   assert.strictEqual(await Sto.loadLastOrder(["C3"], "", "other"), null);
-  assert.ok(Object.keys(store).some((k) => k.startsWith("@rr/lastOrder/v15/")), "the key was bumped so last release's mixed orders are dropped");
+  assert.ok(Object.keys(store).some((k) => k.startsWith("@rr/lastOrder/v16/")), "the key was bumped so last release's mixed orders are dropped");
 });
+// C13 still has real slack once its Fri/Sat-only houses drop out, so it is the one that proves the re-solve
+// works. C3 used to prove it too, but its baked order is now tight enough that a search 13 times longer than
+// the one here finds 4 m in 7589; asking for a saving that no longer exists would test the seed, not the code.
 await test("tightenForTonight: a seed with the Fri/Sat-only houses dropped is re-solved and comes out clearly shorter", () => {
-  const seed = SEED_ORDERS.C3;
+  const seed = SEED_ORDERS.C13;
   const weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
   assert.ok(weekday.length < seed.length && weekday.length > 30, `${weekday.length} of ${seed.length}`);
-  const out = Shift.tightenForTonight(weekday, seed, [], ["C3"]);
+  const out = Shift.tightenForTonight(weekday, seed, [], ["C13"]);
   assert.deepStrictEqual([...out].sort(), [...weekday].sort(), "every house still there, exactly once");
   const cost = (o) => HD.plannedMeters({ stopIds: o, order: o, coordOf, matrixIdOf, start: { kind: "library" } });
   const before = cost(weekday), after = cost(out);
   assert.ok(after <= before, `${Math.round(before)} m -> ${Math.round(after)} m`);   // the private build measures a real gain here; these synthetic streets need not show one
 });
-await test("tightenForTonight: an order missing nothing is left exactly as it is", () => {
+await test("tightenForTonight: a route with no slack left is never made longer", () => {
+  const seed = SEED_ORDERS.C3;
+  const weekday = seed.filter((id) => by.get(id).schedule !== "FriSat");
+  const out = Shift.tightenForTonight(weekday, seed, [], ["C3"]);
+  assert.deepStrictEqual([...out].sort(), [...weekday].sort(), "every house still there, exactly once");
+  const cost = (o) => HD.plannedMeters({ stopIds: o, order: o, coordOf, matrixIdOf, start: { kind: "library" } });
+  assert.ok(cost(out) <= cost(weekday), `${Math.round(cost(weekday))} m -> ${Math.round(cost(out))} m`);
+});
+await test("tightenForTonight: an order missing nothing, with nothing stopped, is left exactly as it is", () => {
   const seed = SEED_ORDERS.C3;
   assert.deepStrictEqual(Shift.tightenForTonight(seed, seed, [], ["C3"]), seed);
-  const stopped = [seed[4], seed[9]];
-  const withStops = seed.filter((id) => !stopped.includes(id)).concat(stopped);
-  assert.deepStrictEqual(Shift.tightenForTonight(withStops, withStops, stopped, ["C3"]), withStops);
+});
+// Houses getting no paper tonight used to be enough to skip the re-solve whenever nothing else was missing from
+// the seed, because they are still in the order when that test runs. A11 has no Fri/Sat-only houses, so nothing
+// else is ever missing there and the shape stayed planned around the stopped houses every night of the week.
+await test("tightenForTonight: stopped houses alone are enough to get the night re-solved", () => {
+  const seed = SEED_ORDERS.A11;
+  assert.strictEqual(seed.filter((id) => by.get(id).schedule === "FriSat").length, 0, "A11 drops nothing by schedule");
+  const anchors = new Set(anchorIdsFor(["A11"], SUBSCRIBERS));
+  const stopped = seed.filter((id, i) => i % 9 === 4 && !anchors.has(id)).slice(0, 10);
+  assert.strictEqual(stopped.length, 10, `${stopped.length} houses stopped`);
+  const order = seed.filter((id) => !stopped.includes(id)).concat(stopped);
+  const out = Shift.tightenForTonight(order, seed, stopped, ["A11"]);
+  assert.deepStrictEqual([...out].sort(), [...order].sort(), "every house still there, exactly once");
+  assert.deepStrictEqual(out.slice(-10).sort(), [...stopped].sort(), "the stopped houses are last");
+  const cost = (o) => HD.plannedMeters({ stopIds: o, order: o, coordOf, matrixIdOf, start: { kind: "library" } });
+  const live = (o) => o.filter((id) => !stopped.includes(id));
+  const before = cost(live(order)), after = cost(live(out));
+  assert.ok(before - after > 0, `${Math.round(before)} m -> ${Math.round(after)} m, only ${Math.round(before - after)} m saved`);   // the private build saves 200 m or more here; these synthetic streets need only save something
 });
 await test("tightenForTonight: stopped houses stay at the end and C13's first nine still lead", () => {
   const seed = SEED_ORDERS.C13;
@@ -1667,7 +1704,7 @@ await test("project: every point lands inside the picture, the shape isn't stret
 await test("routeMapSvg: every stop is drawn and numbered, and the delivered, next and start ones look different", () => {
   const ids = SEED_ORDERS.C3.slice(0, 6);
   const stops = ids.map((id, i) => ({ id, address: by.get(id).address, lat: by.get(id).lat, lng: by.get(id).lng, done: i < 2 }));
-  const svg = RM.routeMapSvg({ stops, start: { lat: 43.4659, lng: -80.5247 }, nextId: ids[2] });
+  const svg = RM.routeMapSvg({ groups: [{ label: "R", color: "#4ade80", stops }], start: { lat: 43.4659, lng: -80.5247 }, nextId: ids[2] });
   assert.ok(svg.startsWith("<svg") && svg.endsWith("</svg>"));
   for (let i = 1; i <= stops.length; i++) assert.ok(svg.includes(`>${i}</text>`), `stop ${i} has no number`);
   assert.strictEqual((svg.match(/class="stop"/g) ?? []).length, stops.length);
@@ -1675,29 +1712,50 @@ await test("routeMapSvg: every stop is drawn and numbered, and the delivered, ne
   assert.strictEqual((svg.match(/#facc15/g) ?? []).length, 1, "the next stop stands out");
   assert.ok(svg.includes(">start</text>"), "the start is marked");
   assert.ok(svg.includes("<polyline"), "the stops are joined up");
-  assert.deepStrictEqual(RM.routeMapSvg({ stops: [] }).includes("class=\"stop\""), false, "nothing to draw is not a crash");
+  assert.deepStrictEqual(RM.routeMapSvg({ groups: [] }).includes("class=\"stop\""), false, "nothing to draw is not a crash");
 });
 
 await test("routeMapSvg: an address with characters that would break the markup is escaped", () => {
-  const svg = RM.routeMapSvg({ stops: [{ id: "x", address: `12 "A" & <B> St`, lat: 43.46, lng: -80.52, done: false }] });
-  assert.ok(svg.includes("&quot;A&quot; &amp; &lt;B&gt;"), svg.slice(0, 300));
-  assert.ok(!svg.includes('data-label="1. 12 "A"'), "a raw quote would end the attribute early");
+  const svg = RM.routeMapSvg({ groups: [{ label: "R", color: "#4ade80", stops: [{ id: "x", address: `12 "A" & <B> St`, lat: 43.46, lng: -80.52, done: false }] }] });
+  assert.ok(svg.includes("&quot;A&quot; &amp; &lt;B&gt;"), svg.slice(0, 400));
+  assert.ok(!svg.includes('12 "A"'), "a raw quote would end the attribute early");
 });
 
 await test("routeMapSvg: with the road line it follows the roads instead of cutting between houses", () => {
   const ids = SEED_ORDERS.C3.slice(0, 4);
   const stops = ids.map((id) => ({ id, address: by.get(id).address, lat: by.get(id).lat, lng: by.get(id).lng, done: false }));
-  const plain = RM.routeMapSvg({ stops });
-  const road = RM.routeMapSvg({ stops, roadPath: [...stops, { lat: 43.47, lng: -80.53 }, { lat: 43.471, lng: -80.531 }] });
+  const plain = RM.routeMapSvg({ groups: [{ label: "R", color: "#4ade80", stops }] });
+  const road = RM.routeMapSvg({ groups: [{ label: "R", color: "#4ade80", stops, roadPath: [...stops, { lat: 43.47, lng: -80.53 }, { lat: 43.471, lng: -80.531 }] }] });
   const count = (s) => (s.match(/<polyline points="([^"]*)"/) ?? ["", ""])[1].split(" ").length;
   assert.ok(count(road) > count(plain), `${count(plain)} points without the roads, ${count(road)} with`);
 });
 
+await test("routeMapSvg: several routes are drawn in their own colours, each numbered from one", () => {
+  const mk = (ids) => ids.map((id) => ({ id, address: by.get(id).address, lat: by.get(id).lat, lng: by.get(id).lng, done: false }));
+  const groups = [
+    { label: "A", color: RM.colorFor(0), stops: mk(SEED_ORDERS.C3.slice(0, 4)) },
+    { label: "B", color: RM.colorFor(1), stops: mk(SEED_ORDERS.A7.slice(0, 3)) },
+  ];
+  const svg = RM.routeMapSvg({ groups });
+  assert.strictEqual((svg.match(/class="stop"/g) ?? []).length, 7);
+  assert.strictEqual((svg.match(/<polyline/g) ?? []).length, 2, "a line each");
+  for (const g of groups) assert.ok(svg.includes(g.color), `${g.label} is missing its colour`);
+  assert.strictEqual((svg.match(/>1<\/text>/g) ?? []).length, 2, "each route is numbered from one");
+  assert.ok(svg.includes('data-label="A 1.') && svg.includes('data-label="B 1.'), "the label says which route");
+  assert.notStrictEqual(RM.colorFor(0), RM.colorFor(1));
+  assert.strictEqual(RM.colorFor(0), RM.colorFor(RM.ROUTE_COLORS.length), "colours come round again");
+  // every stop of both routes lands on the picture
+  const all = groups.flatMap((g) => g.stops);
+  const { at } = RM.project(all, 1000, 1000);
+  for (const s of all) { const q = at(s); assert.ok(q.x >= 0 && q.x <= 1000 && q.y >= 0 && q.y <= 1000); }
+});
+
 await test("routeMapHtml: one page with the drawing and the script in it", () => {
   const stops = [{ id: "a", address: "1 TEST ST", lat: 43.46, lng: -80.52, done: false }];
-  const html = RM.routeMapHtml({ stops });
+  const html = RM.routeMapHtml({ groups: [{ label: "R", color: "#4ade80", stops }] });
   assert.ok(html.startsWith("<!doctype html>") && html.includes("<svg") && html.includes("</html>"));
   assert.ok(html.includes("pointerdown") && html.includes("data-label"), "it can be panned and tapped");
+  assert.ok(html.includes('id="hl"') && html.includes("hl.setAttribute"), "a tapped stop gets ringed");
 });
 
 cleanup();

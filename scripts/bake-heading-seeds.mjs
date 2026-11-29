@@ -7,6 +7,10 @@
 // distances come from /table with a bearing on each end, and the search picks the order that is short
 // when each leg takes the shortest way from the direction the car is facing.
 //
+// After the search settles, any street it left in two passes for nothing is merged back into one: the search only
+// takes a strictly shorter order, so a move that costs exactly zero never happens on its own and the driver is sent
+// back to a street he has already finished. Merges are only taken when OSRM /route agrees they are free.
+//
 // usage:
 //   node scripts/bake-heading-seeds.mjs fetch                       road directions + distances for every house (public OSRM, ~10 min, cached)
 //   node scripts/bake-heading-seeds.mjs solve A7 C3+C13 [options]   optimise route sets, check each against OSRM /route
@@ -275,6 +279,98 @@ async function realLegs(order) {
 }
 const sum = (a) => a.reduce((t, x) => t + x, 0);
 
+// ---------------------------------------------------------------- merging streets the search left split
+
+// The street an address is on: no house number, no apartment.
+const streetOf = (k) => SUBS[k].address.replace(/^\d+(\s+\d+\/\d+)?\s+/, "").replace(/\s+(APT|UNIT)\s+.*$/, "").trim();
+
+// Maximal runs of one street in an order, in order.
+function streetChunks(order) {
+  const out = [];
+  for (let i = 0; i < order.length; i++) {
+    const street = streetOf(order[i]);
+    const last = out[out.length - 1];
+    if (last && last.street === street && last.end === i - 1) last.end = i;
+    else out.push({ street, start: i, end: i });
+  }
+  return out;
+}
+
+// How many times the order goes back to a street it has already been on.
+const streetRevisits = (order) => {
+  const n = new Map();
+  for (const c of streetChunks(order)) n.set(c.street, (n.get(c.street) ?? 0) + 1);
+  return [...n.values()].reduce((t, k) => t + Math.max(0, k - 1), 0);
+};
+
+// A street can be left in two passes for nothing: the search only takes a strictly shorter order, so a move that
+// costs exactly zero never happens and the driver is sent back to a street he has already done. This looks for
+// those, and takes any that real driving distance says is free. Candidates are screened on the model first
+// (in memory) so only a handful are ever put to the router.
+const MERGE_SLACK_M = 15;   // model slack when screening, because the model and the roads differ by a few metres
+
+// modelPen is the search's calibrated penalties (what the model was optimised against); effPen is the plain
+// cut-through table, so the accept test is measured the same way as every other effKm in this file.
+async function mergeStreetSplits(order, fixedCount, problem, modelPen, effPen, realKm, effKm) {
+  const kmOf = (pen, o) => {
+    let t = 0;
+    for (let i = 1; i < o.length; i++) t += pen[o[i - 1] * N + o[i]];
+    return t / 1000;
+  };
+  const penaltyKm = (o) => kmOf(effPen, o);
+  const modelEff = (o) => sum(legsGreedy(problem, o)) / 1000 + kmOf(modelPen, o);
+  let cur = order, curReal = realKm, curEff = effKm, curModel = modelEff(order);
+  const merges = [];
+  const wasSplit = streetRevisits(cur);
+
+  for (let pass = 0; ; pass++) {
+    if (pass > wasSplit) throw new Error(`street merging did not settle after ${pass} passes (started with ${wasSplit} revisits)`);
+    const chunks = streetChunks(cur);
+    const byStreet = new Map();
+    for (const c of chunks) {
+      if (!byStreet.has(c.street)) byStreet.set(c.street, []);
+      byStreet.get(c.street).push(c);
+    }
+    const tries = [];
+    for (const [street, cs] of byStreet) {
+      if (cs.length < 2) continue;
+      for (const from of cs) {
+        if (from.start < fixedCount) continue;                       // anchored houses stay where the rule puts them
+        const block = cur.slice(from.start, from.end + 1);
+        const blockSet = new Set(block);
+        const rest = cur.filter((k) => !blockSet.has(k));
+        for (const to of cs) {
+          if (to === from) continue;
+          for (const edge of [0, 1]) {                               // 0 = just before that run, 1 = just after it
+            const at = edge === 0 ? cur[to.start] : cur[to.end];
+            const p = rest.indexOf(at) + edge;
+            if (p < fixedCount) continue;                            // never slot anything into the anchored prefix
+            for (const dir of [block, [...block].reverse()]) {
+              const cand = [...rest.slice(0, p), ...dir, ...rest.slice(p)];
+              if (cand.length !== cur.length) throw new Error("street merge lost or duplicated a house");
+              const m = modelEff(cand);
+              if (m <= curModel + MERGE_SLACK_M / 1000) tries.push({ cand, m, street, block: dir });
+            }
+          }
+        }
+      }
+    }
+    tries.sort((a, b) => a.m - b.m);
+    let took = null;
+    for (const t of tries) {
+      const real = sum(await realLegs(t.cand)) / 1000;
+      const eff = real + penaltyKm(t.cand);
+      if (eff <= curEff + 0.0005) { took = { ...t, real, eff }; break; }
+    }
+    if (!took) break;
+    if (streetRevisits(took.cand) >= streetRevisits(cur)) throw new Error(`merging ${took.street} did not reduce the number of street revisits`);
+    merges.push({ street: took.street, houses: took.block.map((k) => SUBS[k].address) });
+    console.log(`  ${took.street} merged into one pass for free: ${(curReal * 1000).toFixed(0)} m -> ${(took.real * 1000).toFixed(0)} m on the road`);
+    cur = took.cand; curReal = took.real; curEff = took.eff; curModel = modelEff(cur);
+  }
+  return { order: cur, realKm: curReal, effKm: curEff, merges, revisits: streetRevisits(cur), revisitsBefore: wasSplit };
+}
+
 // ---------------------------------------------------------------- solve
 
 function parseSet(arg) {
@@ -336,20 +432,27 @@ async function solveSet(routes, opts, mats) {
   const best = candidates.reduce((a, b) => (b.effKm < a.effKm ? b : a));
   // never ship something worse than what's already there
   const keep = best.effKm < beforeEff - 0.0005 ? best : { order: baseline, realKm: before, effKm: beforeEff, modelKm: null, round: -1 };
+  // Whatever order we settled on, the search would have left a street in two passes rather than take a move that
+  // costs nothing. Those get merged here, so long as the real roads agree they are free.
+  const tidy = await mergeStreetSplits(keep.order, fixed, problem, pen, staticPen, keep.realKm, keep.effKm);
   const file = path.join(OUT_DIR, `${key}.json`);
   const prior = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
   const result = {
     set: key,
     houses: stops.length,
-    order: keep.order.map((k) => IDS[k]),
+    order: tidy.order.map((k) => IDS[k]),
     currentKm: prior?.currentKm ?? +before.toFixed(3),   // the first baseline stays the reference through later re-bakes
-    newKm: +keep.realKm.toFixed(3),
-    cutThroughPenaltyKm: +penaltyKm(keep.order).toFixed(3),
-    modelKm: keep.modelKm === null ? null : +keep.modelKm.toFixed(3),
+    newKm: +tidy.realKm.toFixed(3),
+    cutThroughPenaltyKm: +penaltyKm(tidy.order).toFixed(3),
+    modelKm: +(sum(legsGreedy(problem, tidy.order)) / 1000).toFixed(3),   // what the model makes of the order actually shipped
+    fromSearch: keep.modelKm !== null,                   // false when the search beat nothing and the old order was kept
+
+    streetRevisits: tidy.revisits,                       // times the order still goes back to a street already done; each of those costs distance to merge
+    mergedStreets: tidy.merges.map((m) => m.street),
     bakedOn: new Date().toISOString().slice(0, 10),
   };
   fs.writeFileSync(file, JSON.stringify(result, null, 1));
-  console.log(`  -> ${key}: ${before.toFixed(2)} km -> ${keep.realKm.toFixed(2)} km (${((keep.realKm / before - 1) * 100).toFixed(1)}%); cut-through penalty ${penaltyKm(baseline).toFixed(2)} km -> ${penaltyKm(keep.order).toFixed(2)} km\n`);
+  console.log(`  -> ${key}: ${before.toFixed(2)} km -> ${tidy.realKm.toFixed(2)} km (${((tidy.realKm / before - 1) * 100).toFixed(1)}%); cut-through penalty ${penaltyKm(baseline).toFixed(2)} km -> ${penaltyKm(tidy.order).toFixed(2)} km; street revisits ${tidy.revisitsBefore} -> ${tidy.revisits}${tidy.merges.length ? ` (merged ${tidy.merges.map((m) => m.street).join(", ")})` : ""}\n`);
   return result;
 }
 

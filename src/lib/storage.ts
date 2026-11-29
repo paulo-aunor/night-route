@@ -9,7 +9,7 @@ const KEY_PREFIX = "@rr/shift/";
 // v15: bumped 2026-11-12 so an order is kept per delivery pattern. One key for every night meant a Friday order
 // (with the Fri/Sat-only houses) was reused on a Tuesday with those houses dropped out of it, leaving the shape
 // that had been planned around them: measured 8.45 km against 7.04 km on C3.
-const LAST_ORDER_PREFIX = "@rr/lastOrder/v15/";
+const LAST_ORDER_PREFIX = "@rr/lastOrder/v16/";
 
 export function todayKey(): string {
   const d = new Date();

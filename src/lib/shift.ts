@@ -64,10 +64,14 @@ export function tightenForTonight(
   base: readonly string[],
   stoppedIds: readonly string[],
   routeIds: readonly string[],
-  ms = 1500,
+  ms = START_SOLVE_MS,
 ): string[] {
   const keeping = new Set(order);
-  if (base.every((id) => keeping.has(id))) return [...order];   // nothing was dropped: the order already fits
+  // Nothing dropped and nothing stopped: the order already fits. Stopped houses are still sitting in `order` at
+  // this point, so they are not "dropped", and leaving them out of this test is what used to skip the re-solve
+  // altogether on any night when every house was due. A11 has no Fri/Sat-only houses at all, so that was every
+  // night of the week there: 10 houses stopped left 667 m of driving planned around houses getting no paper.
+  if (stoppedIds.length === 0 && base.every((id) => keeping.has(id))) return [...order];
   const stopped = new Set(stoppedIds);
   const live = order.filter((id) => !stopped.has(id));
   const tail = order.filter((id) => stopped.has(id));
@@ -78,7 +82,7 @@ export function tightenForTonight(
   const start: StartSpec = { kind: "library" };
   const solved = orderStops({ stopIds: live, coordOf, matrixIdOf, start, fixedIds, candidates: [live], ms });
   const cost = (o: readonly string[]) => orderCost({ stopIds: o, order: o, coordOf, matrixIdOf, start });
-  const best = worthChanging(cost(live), cost(solved.orderedIds)) ? solved.orderedIds : live;
+  const best = cost(live) - cost(solved.orderedIds) >= START_MIN_GAIN_M ? solved.orderedIds : live;
   // bring forward any house a few doors from an earlier one that the search was indifferent about
   const tidy = tidyNearby({ stopIds: best, order: best, coordOf, matrixIdOf, start, fixedCount: fixedIds.length });
   return [...tidy.orderedIds, ...tail];
@@ -184,6 +188,17 @@ export async function currentRouteOrder(routeId: RouteId): Promise<string[]> {
 export const MIN_GAIN_M = 150;
 export const MIN_GAIN_FRACTION = 0.03;
 const worthChanging = (before: number, after: number): boolean => before - after >= Math.max(MIN_GAIN_M, MIN_GAIN_FRACTION * before);
+
+// At the library none of it has been driven yet, so there is no order to shuffle and nothing to preserve: the
+// choice is between one shape planned around houses getting no paper tonight and one solved for the houses that
+// are, and the first is not worth keeping for the sake of matching the baked seed. So the bar here is a plain
+// floor rather than the 3% above. Note what that 3% was also for: the road model runs about 5% off real driving,
+// so a predicted saving much under it can come out as no saving at all on the road. The big ones are far clear of
+// that (1060 m on B21, 667 m on A11), the small ones may not show up, and taking them costs nothing either way.
+export const START_MIN_GAIN_M = 25;
+// Long enough to find the whole saving in every case measured, and it runs once, behind "Finding your route".
+// Nothing improved past 3000 ms on B21, A11 or C13, so this has headroom rather than being a tuned edge.
+export const START_SOLVE_MS = 4000;
 const AT_HOUSE_M = 150;   // close enough to the house just delivered to count as standing at it
 
 // Compass bearing (degrees from north, 0-360) along the great circle from a to b.
