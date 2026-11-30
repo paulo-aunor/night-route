@@ -54,5 +54,8 @@
  "newKm": 8.848,
  "cutThroughPenaltyKm": 0,
  "modelKm": 8.126,
- "bakedOn": "2026-11-03"
+ "fromSearch": true,
+ "streetRevisits": 0,
+ "mergedStreets": [],
+ "bakedOn": "2026-11-29"
 }

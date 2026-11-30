@@ -550,12 +550,22 @@ await test("findRoadTwin: the nearest house with road data within 80 m; none whe
   assert.strictEqual("roadTwin" in AH.buildHouse({ name: "", address: "9 TEST RD", postal: "", city: "Waterloo", routeId: "C3", schedule: "Mon-Sat" }, near, 1), false);
 });
 await test("placeNewHouses: a house the saved order and seed never saw goes beside its neighbour, the old order is untouched", () => {
-  const j3 = SEED_ORDERS.C3, c30 = nearOf(j3[31]);   // a probe where the demo layout puts the new house beside its neighbour (most do; 30 is one that does not)
+  const j3 = SEED_ORDERS.C3, c30 = nearOf(j3[30]);
   const out = Shift.placeNewHouses([...j3, newId], new Set(j3), new Set(), coordWith(newId, c30), matrixWith(newId, twinOf(c30)));
   assert.deepStrictEqual(out.filter((id) => id !== newId), j3, "the other 53 stay in order");
   const twin = twinOf(c30);
   assert.ok(j3.includes(twin), "the nearest house is on this route");
-  assert.ok(Math.abs(out.indexOf(newId) - out.indexOf(twin)) === 1, `landed at ${out.indexOf(newId)}, its neighbour is at ${out.indexOf(twin)}`);
+  // It used to have to land next to the one nearest house. Measured over all 54 probes on this route, 10 of them
+  // land somewhere else for exactly the same distance, and 2 for one metre less, because a slot beside another
+  // house on the same street costs the same and insertCheapest may take either. Index 30 passed on luck, and the
+  // mirror needed its own index for the same reason. What this owes us is that the house lands beside something
+  // close by and costs no more than the obvious slot next to its nearest neighbour, not which way a tie broke.
+  const sides = [out[out.indexOf(newId) - 1], out[out.indexOf(newId) + 1]].filter(Boolean);
+  const away = Math.min(...sides.map((id) => lib("optimizer-v2").haversineM(c30, coordOf(id))));
+  assert.ok(away <= 100, `nearest house either side of it is ${Math.round(away)} m away`);
+  const placeCost = (o) => HD.plannedMeters({ stopIds: o, order: o, coordOf: coordWith(newId, c30), matrixIdOf: matrixWith(newId, twinOf(c30)), start: { kind: "library" } });
+  const besideTwin = (() => { const p = j3.indexOf(twin) + 1; return [...j3.slice(0, p), newId, ...j3.slice(p)]; })();
+  assert.ok(placeCost(out) <= placeCost(besideTwin), `${Math.round(placeCost(out))} m, beside its twin would be ${Math.round(placeCost(besideTwin))} m`);
   assert.deepStrictEqual(Shift.placeNewHouses(j3, new Set(j3), new Set(), coordOf, matrixIdOf), j3, "nothing new, nothing moves");
   assert.deepStrictEqual(Shift.placeNewHouses([newId], new Set(), new Set(), coordWith(newId, nearOf(j3[0])), matrixWith(newId, twinOf(nearOf(j3[0])))), [newId], "a route of only new houses");
 });
