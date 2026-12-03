@@ -1,7 +1,7 @@
 // Checks the app's logic against the real source: compiles src/ with tsc into a temp folder and runs the
 // functions with React Native's storage and location swapped for in-memory stand-ins.
 //
-// usage: node scripts/test-logic.mjs        (no network; takes about 30 s because the order search is timed)
+// usage: node scripts/test-logic.mjs        (no network; takes about 70 s because the order search is timed)
 
 import assert from "assert";
 import { loadApp } from "./lib/load-app.mjs";
