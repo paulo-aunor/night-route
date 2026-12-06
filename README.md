@@ -6,6 +6,10 @@ An Android app that turns a newspaper-style delivery list into the shortest driv
 
 Built by one developer for one phone. No backend, no login, no sync: everything is stored on the device.
 
+![C13 in delivery order, 83 houses numbered and joined in the order the car drives them](docs/images/route-map.svg)
+
+*One route as the app plans it: 83 of the synthetic houses, numbered in the order they are delivered. Drawn by the app's own code (`src/lib/routeMap.ts`) from the baked order, so the picture cannot drift from what the phone shows. Both pictures here are rebuilt with `node scripts/make-readme-images.mjs`, which needs no emulator and no network.*
+
 ## What it does
 
 **Routes.** Five built-in routes: B21, C3, C13, A7, A11 (346 houses, in `src/data/subscribers.ts`). The depot is Guelph City Hall, 1 Carden St. C13's first nine houses are always delivered first (`src/data/anchors.ts`). Routes can be hidden, activated, deleted and restored from the Routes screen (`app/routes.tsx`).
@@ -36,6 +40,10 @@ Built by one developer for one phone. No backend, no login, no sync: everything 
 **Route map** (`app/map.tsx`, drawing in `src/lib/routeMap.ts`). The shape of a night: every stop in the order it is delivered, numbered and joined up, so a doubling back is visible rather than merely measured. Pinch and drag to move around; tap a stop to ring it in white and read which route and which number it is. Each route has its own colour, with grey for delivered and yellow for the one being driven to. With a shift open it draws that shift, one colour per route on it; otherwise pick any routes, or All, and it draws them together on one map with a legend.
 
 It is plain SVG in a WebView, which the app already carries for reading PDFs: no map library, no key, nothing to pay for, and it works with no signal. There is no street map behind it, so the line cuts straight between houses until **Follow the roads** is tapped, which asks the routing server for the real road line.
+
+![The same route part way through a shift, delivered houses in grey and the house being driven to ringed in yellow](docs/images/shift-map.svg)
+
+*The same route part way through a shift: delivered grey, still to do in the route's colour, and the house being driven to ringed in yellow.*
 
 **Blocked roads** (`app/blocked.tsx`, `src/lib/blocked.ts`). A road closed for construction, gated, or one you are not allowed down: the map thinks it is open, so the app has to be told. Pick the road from the streets on your routes, or type any road name, and give it an end date or leave it until you remove it. At the next shift start the app asks the router which roads each leg drives down, makes the pairs that use a blocked one expensive, and orders again; any stop it still has to reach down that road is flagged on the list. The pairs it learns are kept, so a re-route with no signal still steers around them, and a list already planned for costs one look rather than a search.
 
